@@ -5,7 +5,7 @@ networks:
     driver: bridge
 services:
   mariadb:
-    image: "mariadb:10.6"
+    image: "mariadb:10.11"
     networks:
       - aixada
     ports:
