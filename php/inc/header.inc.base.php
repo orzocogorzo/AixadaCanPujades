@@ -5,9 +5,13 @@ if (!defined('__ROOT__')) {
 }
 
 require_once("header.inc.version.php"); // To obtain: $aixada_vesion_lastDate
+require_once('hooks.php');
+
 require_once(__ROOT__ . 'local_config'.DS.'config.php');
 require_once(__ROOT__ . 'php'.DS.'utilities'.DS.'general.php');
 require_once(__ROOT__ . 'php'.DS.'utilities'.DS.'negative_balances.php');
+
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 $language = get_session_language(); 
 $default_theme = get_session_theme();

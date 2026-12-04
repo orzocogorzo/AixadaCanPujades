@@ -10,8 +10,12 @@ require_once(__ROOT__ . "php/utilities/orders.php");
 
 try{
 	validate_session(); // The user must be logged in.
-
-    switch (get_param('oper')) {
+	
+	$oper = get_param('oper');    
+    
+    Hooks->do_action('orders:before', $oper);
+    
+    switch ($oper) {
     	
     	//returns a list of all orders summarized by provider within a given date range
     	case 'getOrdersListing':
@@ -156,7 +160,8 @@ try{
         break;
     }
 
-
+    Hooks->do_action('orders', $oper);
+    Hooks->do_action('orders:after', $oper);
 } 
 
 catch(Exception $e) {
