@@ -21,4 +21,4 @@ function members_reducer(string $oper)
     }
 }
 
-Hooks->add_action('members', '\Aixada\Bridge\Dolibarr\members_reducer', 10, 1);
+\Hooks::addAction('members', '\Aixada\Bridge\Dolibarr\members_reducer', 10, 1);

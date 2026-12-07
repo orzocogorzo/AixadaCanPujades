@@ -1,12 +1,34 @@
 <?php
 
+/**
+ * Lightweight, static event system modelled after the WordPress hooks API.
+ *
+ * It supports two kinds of hooks:
+ *  - Filters: callbacks receive a value, may modify it, and return it so the
+ *    next callback gets the updated value (see applyFilters()).
+ *  - Actions: callbacks are run for their side effects and return nothing
+ *    meaningful.
+ *
+ * Callbacks are registered per hook name with a priority (lower runs earlier,
+ * default 10) and a maximum number of accepted arguments. Callbacks sharing
+ * the same priority run in registration order. Callbacks can be given as any
+ * PHP callable, a "Class::method" string, or a [class, method] array.
+ *
+ * Example:
+ * <code>
+ * Hooks::addFilter('product_name', fn(string $name) => strtoupper($name));
+ * $name = Hooks::applyFilters('product_name', 'tomatoes'); // "TOMATOES"
+ * </code>
+ */
 final class Hooks
 {
     /** @var array<string, array<int, array<array-key, array{callback: callable, priority: int, accepted_args: int, id: string}>>> */
-    private array $hooks = [];
+    private static array $hooks = [];
 
     /** @var array<string, array<int, array{callback: callable, accepted_args: int}>> */
-    private array $current = [];
+    private static array $current = [];
+
+    private static int $idCounter = 0;
 
     /* ---------------------------------------------------------------------
      * Registration
@@ -20,27 +42,27 @@ final class Hooks
      * @param int                   $priority      Lower runs earlier.
      * @param int                   $accepted_args Max args passed to the callback (0..N).
      */
-    public function add_filter(string $hook, callable|array|string $callback, int $priority = 10, int $accepted_args = 1): bool
+    public static function addFilter(string $hook, callable|array|string $callback, int $priority = 10, int $accepted_args = 1): bool
     {
-        return $this->add($hook, $callback, $priority, $accepted_args);
+        return self::add($hook, $callback, $priority, $accepted_args);
     }
 
     /** Register an action callback. Same signature as add_filter(). */
-    public function add_action(string $hook, callable|array|string $callback, int $priority = 10, int $accepted_args = 1): bool
+    public static function addAction(string $hook, callable|array|string $callback, int $priority = 10, int $accepted_args = 1): bool
     {
-        return $this->add($hook, $callback, $priority, $accepted_args);
+        return self::add($hook, $callback, $priority, $accepted_args);
     }
 
-    private function add(string $hook, callable|array|string $callback, int $priority, int $accepted_args): bool
+    private static function add(string $hook, callable|array|string $callback, int $priority, int $accepted_args): bool
     {
-        $this->hooks[$hook][$priority][] = [
-            'callback'      => $this->resolve_callback($callback),
+        self::$hooks[$hook][$priority][] = [
+            'callback'      => self::resolveCallback($callback),
             'priority'      => $priority,
             'accepted_args' => max(0, $accepted_args),
-            'id'            => (string) $this->idCounter++,
+            'id'            => (string) self::$idCounter++,
         ];
 
-        ksort($this->hooks[$hook], SORT_NUMERIC);
+        ksort(self::$hooks[$hook], SORT_NUMERIC);
         return true;
     }
 
@@ -48,69 +70,69 @@ final class Hooks
      * Remove a previously registered callback.
      * Pass $callback=null and $priority=null to remove everything for the hook.
      */
-    public function remove_filter(string $hook, callable|array|string|null $callback = null, ?int $priority = null): bool
+    public static function removeFilter(string $hook, callable|array|string|null $callback = null, ?int $priority = null): bool
     {
-        return $this->remove($hook, $callback, $priority);
+        return self::remove($hook, $callback, $priority);
     }
 
-    public function remove_action(string $hook, callable|array|string|null $callback = null, ?int $priority = null): bool
+    public static function removeAction(string $hook, callable|array|string|null $callback = null, ?int $priority = null): bool
     {
-        return $this->remove($hook, $callback, $priority);
+        return self::remove($hook, $callback, $priority);
     }
 
-    private function remove(string $hook, callable|array|string|null $callback, ?int $priority): bool
+    private static function remove(string $hook, callable|array|string|null $callback, ?int $priority): bool
     {
-        if (!isset($this->hooks[$hook])) {
+        if (!isset(self::$hooks[$hook])) {
             return false;
         }
 
-        $target = $this->resolve_callback($callback);
-        foreach ($this->hooks[$hook] as $prio => $items) {
+        $target = $callback === null ? null : self::resolveCallback($callback);
+        foreach (self::$hooks[$hook] as $prio => $items) {
             if ($priority !== null && $prio !== $priority) {
                 continue;
             }
             foreach ($items as $key => $item) {
-                if ($this->same_callback($item['callback'], $target)) {
-                    unset($this->hooks[$hook][$prio][$key]);
+                if ($target === null || self::sameCallback($item['callback'], $target)) {
+                    unset(self::$hooks[$hook][$prio][$key]);
                 }
             }
-            if ($this->hooks[$hook][$prio] === []) {
-                unset($this->hooks[$hook][$prio]);
+            if (self::$hooks[$hook][$prio] === []) {
+                unset(self::$hooks[$hook][$prio]);
             }
         }
-        if ($this->hooks[$hook] === []) {
-            unset($this->hooks[$hook]);
+        if (self::$hooks[$hook] === []) {
+            unset(self::$hooks[$hook]);
         }
         return true;
     }
 
     /** Remove all callbacks for a hook. */
-    public function remove_all(string $hook): void
+    public static function removeAll(string $hook): void
     {
-        unset($this->hooks[$hook]);
+        unset(self::$hooks[$hook]);
     }
 
     /** Number of callbacks registered for a hook (optionally at a priority). */
-    public function count(string $hook, ?int $priority = null): int
+    public static function count(string $hook, ?int $priority = null): int
     {
-        if (!isset($this->hooks[$hook])) {
+        if (!isset(self::$hooks[$hook])) {
             return 0;
         }
         if ($priority !== null) {
-            return count($this->hooks[$hook][$priority] ?? []);
+            return count(self::$hooks[$hook][$priority] ?? []);
         }
-        return array_sum(array_map('count', $this->hooks[$hook]));
+        return array_sum(array_map('count', self::$hooks[$hook]));
     }
 
-    public function has(string $hook, callable|array|string|null $callback = null): bool
+    public static function has(string $hook, callable|array|string|null $callback = null): bool
     {
         if ($callback === null) {
-            return isset($this->hooks[$hook]) && $this->hooks[$hook] !== [];
+            return isset(self::$hooks[$hook]) && self::$hooks[$hook] !== [];
         }
-        $target = $this->resolve_callback($callback);
-        foreach ($this->hooks[$hook] ?? [] as $items) {
+        $target = self::resolveCallback($callback);
+        foreach (self::$hooks[$hook] ?? [] as $items) {
             foreach ($items as $item) {
-                if ($this->same_callback($item['callback'], $target)) {
+                if (self::sameCallback($item['callback'], $target)) {
                     return true;
                 }
             }
@@ -127,15 +149,15 @@ final class Hooks
      * The first callback gets ($value, ...$extra_args); each subsequent
      * callback receives the previous return value.
      */
-    public function apply_filters(string $hook, mixed $value, mixed ...$extra_args): mixed
+    public static function applyFilters(string $hook, mixed $value, mixed ...$extra_args): mixed
     {
-        if (!$this->has($hook)) {
+        if (!self::has($hook)) {
             return $value;
         }
 
         $args = [$value, ...$extra_args];
 
-        foreach ($this->sorted_callbacks($hook) as $item) {
+        foreach (self::sortedCallbacks($hook) as $item) {
             $cb = $item['callback'];
             $n  = $item['accepted_args'];
 
@@ -151,24 +173,24 @@ final class Hooks
     }
 
     /** Alias mirroring WordPress filter_value(). */
-    public function filter_value(string $hook, mixed $value, mixed ...$extra_args): mixed
+    public static function filterValue(string $hook, mixed $value, mixed ...$extra_args): mixed
     {
-        return $this->apply_filters($hook, $value, ...$extra_args);
+        return self::applyFilters($hook, $value, ...$extra_args);
     }
 
     /**
      * Run all action callbacks for $hook. Return values are ignored.
      */
-    public function do_action(string $hook, mixed ...$args): void
+    public static function doAction(string $hook, mixed ...$args): void
     {
-        if (!$this->has($hook)) {
+        if (!self::has($hook)) {
             return;
         }
 
-        $this->current[$hook] = [];
+        self::$current[$hook] = [];
 
-        foreach ($this->sorted_callbacks($hook) as $item) {
-            $this->current[$hook][] = $item;
+        foreach (self::sortedCallbacks($hook) as $item) {
+            self::$current[$hook][] = $item;
             $cb = $item['callback'];
             $n  = $item['accepted_args'];
 
@@ -179,20 +201,20 @@ final class Hooks
             }
         }
 
-        unset($this->current[$hook]);
+        unset(self::$current[$hook]);
     }
 
     /**
      * Run a filter exactly once per process (useful for defaults/singletons).
      */
-    public function apply_filters_once(string $hook, mixed $value, mixed ...$extra_args): mixed
+    public static function applyFiltersOnce(string $hook, mixed $value, mixed ...$extra_args): mixed
     {
         static $done = [];
         $key = $hook . '|' . json_encode([$value, ...$extra_args]);
         if (isset($done[$key])) {
             return $done[$key];
         }
-        return $done[$key] = $this->apply_filters($hook, $value, ...$extra_args);
+        return $done[$key] = self::applyFilters($hook, $value, ...$extra_args);
     }
 
     /* ---------------------------------------------------------------------
@@ -200,10 +222,10 @@ final class Hooks
      * ------------------------------------------------------------------- */
 
     /** @return list<array{callback: callable, accepted_args: int}> */
-    private function sorted_callbacks(string $hook): array
+    private static function sortedCallbacks(string $hook): array
     {
         $out = [];
-        foreach ($this->hooks[$hook] ?? [] as $items) {
+        foreach (self::$hooks[$hook] ?? [] as $items) {
             foreach ($items as $item) {
                 $out[] = ['callback' => $item['callback'], 'accepted_args' => $item['accepted_args']];
             }
@@ -211,7 +233,7 @@ final class Hooks
         return $out;
     }
 
-    private function resolve_callback(callable|array|string $callback): callable
+    private static function resolveCallback(callable|array|string $callback): callable
     {
         // "Class::method" string form.
         if (is_string($callback) && str_contains($callback, '::')) {
@@ -219,31 +241,20 @@ final class Hooks
             $callback = [$class, $method];
         }
 
-        // [class, method] where class is a service id in the container.
-        if (is_array($callback) && is_string($callback[0] ?? null) && $this->container !== null && !$this->is_real_class($callback[0])) {
-            $service = $this->container->get($callback[0]);
-            return [$service, $callback[1]];
-        }
-
         // Plain "class" string with a container: resolve a lazy invokable? Not
         // supported; require a real callable.
         return $callback;
     }
 
-    private function is_real_class(string $name): bool
-    {
-        return class_exists($name) || interface_exists($name);
-    }
-
-    private function same_callback(callable $a, callable $b): bool
+    private static function sameCallback(callable $a, callable $b): bool
     {
         if ($a instanceof Closure || $b instanceof Closure) {
             return $a === $b;
         }
-        return $this->normalize_id($a) === $this->normalize_id($b);
+        return self::normalizeId($a) === self::normalizeId($b);
     }
 
-    private function normalize_id(callable $c): string
+    private static function normalizeId(callable $c): string
     {
         if (is_string($c)) {
             return $c;
