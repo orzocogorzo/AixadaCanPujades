@@ -6,6 +6,8 @@ define('__ROOT__', dirname(dirname(dirname(__FILE__))).DS);
 require_once(__ROOT__ . "local_config/config.php");
 require_once(__ROOT__ . "php/inc/database.php");
 require_once(__ROOT__ . "php/utilities/general.php");
+require_once(__ROOT__ . 'php' . DS . 'inc' . DS . 'Hooks.php');
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 require_once(__ROOT__ . 'local_config/lang/' . get_session_language() . '.php');
 require_once(__ROOT__ . "php/utilities/tables.php");
@@ -183,6 +185,7 @@ try{
     DBWrap::get_instance()->Update($_REQUEST);
     post_edit_hook($_REQUEST);
     echo '1';
+    Hooks::doAction('tablemanager:after', 'edit', $_REQUEST['table'], $_REQUEST['id']);
     exit;
     
   case 'add':
@@ -191,11 +194,13 @@ try{
     $index = $db->last_insert_id();
     post_create_hook($index, $_REQUEST);
     echo $index;
+    Hooks::doAction('tablemanager:after', 'add', $_REQUEST['table'], $index);
     exit;
     
   case 'del':
       DBWrap::get_instance()->Delete($_REQUEST['table'], $_REQUEST['id']);
       echo '1';
+      Hooks::doAction('tablemanager:after', 'del', $_REQUEST['table'], $_REQUEST['id']);
       exit;
   }
 

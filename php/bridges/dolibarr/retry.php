@@ -5,6 +5,7 @@
  *
  *   php php/bridges/dolibarr/retry.php
  *
+ * Runs the jobs of every enabled module (thirdparties, orders).
  * Exit code 0 when no job is left failed, 1 otherwise.
  */
 
@@ -25,19 +26,31 @@ require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 use Aixada\Bridge\Dolibarr\Dolibarr;
 use Aixada\Bridge\Dolibarr\OrdersSync;
 use Aixada\Bridge\Dolibarr\Store;
+use Aixada\Bridge\Dolibarr\ThirdpartiesSync;
 
-if (!Dolibarr::moduleEnabled(OrdersSync::MODULE)) {
-    fwrite(STDERR, "Dolibarr bridge or its 'orders' module is not enabled.\n");
-    exit(0);
-}
+// Third parties first: an order sync can depend on a provider's mapping.
+$modules = array(ThirdpartiesSync::class, OrdersSync::class);
 
 $store = Store::instance();
-$sync = new OrdersSync(new Dolibarr(), $store, Dolibarr::moduleConfig(OrdersSync::MODULE));
+$left = 0;
+$ran = 0;
 
-foreach ($store->retryableJobs(OrdersSync::MODULE) as $job) {
-    $sync->runJob($job);
+foreach ($modules as $class) {
+    $module = $class::MODULE;
+    if (!Dolibarr::moduleEnabled($module)) {
+        continue;
+    }
+    $ran++;
+    $sync = new $class(new Dolibarr(), $store, Dolibarr::moduleConfig($module));
+    foreach ($store->retryableJobs($module) as $job) {
+        $sync->runJob($job);
+    }
+    $n = count($store->retryableJobs($module));
+    $left += $n;
+    echo "Dolibarr {$module}: {$n} job(s) still pending or failed.\n";
 }
 
-$left = count($store->retryableJobs(OrdersSync::MODULE));
-echo "Dolibarr orders: {$left} job(s) still pending or failed.\n";
+if ($ran === 0) {
+    fwrite(STDERR, "Dolibarr bridge is not enabled, or none of its queued modules is.\n");
+}
 exit($left === 0 ? 0 : 1);

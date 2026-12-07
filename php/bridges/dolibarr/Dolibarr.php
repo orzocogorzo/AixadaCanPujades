@@ -8,11 +8,14 @@ use Exception;
 require_once(__ROOT__ . DS . 'php' . DS . 'utilities' . DS . 'http.php');
 
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'Store.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'Sync.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'OrdersSync.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'ThirdpartiesSync.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'AfterResponse.php');
 
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'members.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'orders.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'thirdparties.php');
 
 final class Dolibarr
 {

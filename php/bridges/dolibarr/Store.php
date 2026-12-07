@@ -88,6 +88,18 @@ class Store
         );
     }
 
+    /** Aixada id mapped to $dolibarr_id for $entity, or null. */
+    public function getAixadaId(string $entity, int $dolibarr_id): ?string
+    {
+        $row = get_row_query(array(
+            "select aixada_id from aixada_dolibarr_map
+            where entity = :1q and dolibarr_id = :2
+            limit 1;",
+            $entity, $dolibarr_id
+        ));
+        return $row ? (string) $row['aixada_id'] : null;
+    }
+
     /* ---------------------------------------------------------------------
      * Queue
      * ------------------------------------------------------------------- */
@@ -179,6 +191,56 @@ class Store
     public function unlock(string $name): void
     {
         get_row_query(array("select release_lock(:1q) as l;", $name));
+    }
+
+    /* ---------------------------------------------------------------------
+     * Aixada providers (read only)
+     * ------------------------------------------------------------------- */
+
+    /** @return array<string, string|null>|null */
+    public function getProvider(int $provider_id): ?array
+    {
+        $row = get_row_query(array(
+            "select id, name, nif, address, zip, city, phone1, phone2,
+                email, web, active
+            from aixada_provider where id = :1;",
+            $provider_id
+        ));
+        if (!$row) {
+            return null;
+        }
+        $out = array();
+        foreach (array('id', 'name', 'nif', 'address', 'zip', 'city', 'phone1', 'phone2', 'email', 'web', 'active') as $k) {
+            $out[$k] = $row[$k];
+        }
+        return $out;
+    }
+
+    /** @return list<int> */
+    public function providerIds(bool $only_active = false): array
+    {
+        $rs = DBWrap::get_instance()->Execute(
+            'select id from aixada_provider' . ($only_active ? ' where active = 1' : '') . ' order by id;'
+        );
+        $out = array();
+        while ($row = $rs->fetch_assoc()) {
+            $out[] = (int) $row['id'];
+        }
+        return $out;
+    }
+
+    /**
+     * Number of Aixada providers with this NIF (compared without spaces,
+     * dots and dashes, case-insensitive).
+     */
+    public function countProvidersWithNif(string $nif): int
+    {
+        $row = get_row_query(array(
+            "select count(*) as n from aixada_provider
+            where upper(replace(replace(replace(nif, ' ', ''), '-', ''), '.', '')) = :1q;",
+            $nif
+        ));
+        return $row ? (int) $row['n'] : 0;
     }
 
     /* ---------------------------------------------------------------------

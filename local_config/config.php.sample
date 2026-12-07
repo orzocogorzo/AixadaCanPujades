@@ -807,8 +807,10 @@ class configuration_vars {
    *   'apikey'  DOLAPIKEY of a dedicated Dolibarr API user. Never commit it.
    *   'modules' Bridged modules, as module name => array of parameters for
    *             that module (an empty array uses the defaults). A module is
-   *             enabled when its key is present. Available: 'members', 'orders'.
+   *             enabled when its key is present. Available: 'members', 'orders',
+   *             'thirdparties'.
    * Failed syncs are retried with: php php/bridges/dolibarr/retry.php
+   * Existing providers are synced once with: php php/bridges/dolibarr/sync_providers.php
    */
   public $dolibarr = array(
       'url' => '',
@@ -820,6 +822,7 @@ class configuration_vars {
           //     // so they post to their own income account. Empty: free-text lines.
           //     'rev_tax_product_id' => '',
           // ),
+          // 'thirdparties' => array(), // Providers -> supplier third parties (no parameters)
       ),
   );
 

@@ -506,6 +506,162 @@ class PHPUnit_aixada_tests extends TestCase
             \Aixada\Bridge\Dolibarr\OrdersSync::describeError($e));
     }
 
+    //——————————————————————— Dolibarr bridge: third parties ———————————————————————
+
+    #[Test]
+    #[TestDox('Dolibarr thirdparties: provider fields for create and update')]
+    public function test_dolibarr_thirdparties_fields(): void
+    {
+        $this->require_dolibarr_bridge();
+        $T = '\Aixada\Bridge\Dolibarr\ThirdpartiesSync';
+        $p = $this->dolibarr_providers()[12];
+
+        $create = $T::fields($p, true);
+        $this->assertSame('Loxarel', $create['name']);
+        $this->assertSame('aixada-provider-12', $create['ref_ext']);
+        $this->assertSame(array(1, 1, 0, -1, 4), array($create['fournisseur'], $create['status'],
+            $create['client'], $create['code_fournisseur'], $create['country_id']));
+        $this->assertSame('Masia Can Mayol, s/n', $create['address']); // trimmed
+        $this->assertSame('', $create['url']);
+
+        // Update: empty Aixada values are not sent (don't wipe Dolibarr data).
+        $update = $T::fields($p, false);
+        $this->assertArrayNotHasKey('url', $update);
+        $this->assertArrayNotHasKey('code_fournisseur', $update);
+        $this->assertArrayNotHasKey('client', $update);
+
+        $p['active'] = '0';
+        $this->assertSame(0, $T::fields($p, false)['status']);
+        $this->assertSame('B59915249', $T::normalizeNif(' b-59.915 249 '));
+        $this->assertSame('can calopa', $T::normalizeName('  Can  Calopà '));
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr thirdparties: matching never creates duplicates')]
+    public function test_dolibarr_thirdparties_decide(): void
+    {
+        foreach (array(false, true) as $preload) {
+            [$sync, $store, $client] = $this->dolibarr_thirdparties_setup();
+            if ($preload) {
+                $sync->preloadThirdparties();
+            }
+            $d = fn($id, $same = false) => $sync->decide($store->providers[$id], $same);
+
+            $this->assertSame(array('update', 5), array_slice(array_values($d(4)), 0, 2), 'mapped');
+            $this->assertSame(array('link', 21), array_slice(array_values($d(30)), 0, 2), 'ref_ext');
+            $this->assertSame(array('link', 6), array_slice(array_values($d(22)), 0, 2), 'unique NIF');
+            $this->assertSame('blocked', $d(10)['action'], 'NIF shared by two Aixada providers');
+            $this->assertStringContainsString('NIF G65721490', $d(10)['reason']);
+            $this->assertSame('blocked', $d(2)['action'], 'same name, no NIF');
+            $this->assertStringContainsString('same name', $d(2)['reason']);
+            $this->assertSame('create', $d(2, true)['action'], 'same name allowed by a person');
+            $this->assertSame('create', $d(12)['action'], 'no match');
+            if ($preload) {
+                $this->assertSame(1, $client->listCalls, 'preloaded: one list call only');
+            }
+        }
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr thirdparties: create once, then update; delete closes')]
+    public function test_dolibarr_thirdparties_sync(): void
+    {
+        [$sync, $store, $client] = $this->dolibarr_thirdparties_setup();
+
+        $id = $sync->syncProvider(12);
+        $this->assertSame(1, $client->created['thirdparties']);
+        $this->assertSame($id, $store->map['provider|12']);
+        $this->assertSame('aixada-provider-12', $client->docs['thirdparties'][$id]['ref_ext']);
+
+        // Edit in Aixada: update, never a second create.
+        $store->providers[12]['phone1'] = '938 000 000';
+        $this->assertSame($id, $sync->syncProvider(12));
+        $this->assertSame(1, $client->created['thirdparties']);
+        $this->assertSame('938 000 000', $client->docs['thirdparties'][$id]['phone']);
+
+        // Mapping lost: found again by ref_ext.
+        unset($store->map['provider|12']);
+        $this->assertSame($id, $sync->syncProvider(12));
+        $this->assertSame(1, $client->created['thirdparties']);
+
+        // Deactivated, then deleted in Aixada: closed, mapping kept.
+        $store->providers[12]['active'] = '0';
+        $sync->syncProvider(12);
+        $this->assertSame(0, $client->docs['thirdparties'][$id]['status']);
+        $client->docs['thirdparties'][$id]['status'] = 1;
+        unset($store->providers[12]);
+        $sync->runJob(array('id' => 9, 'oper' => 'close', 'aixada_id' => 12));
+        $this->assertSame('done', $store->jobs[9][0]);
+        $this->assertSame(0, $client->docs['thirdparties'][$id]['status']);
+        $this->assertSame($id, $store->map['provider|12']);
+
+        // Blocked provider: the job fails with the reason, nothing created.
+        $sync->runJob(array('id' => 10, 'oper' => 'sync', 'aixada_id' => 10));
+        $this->assertSame('failed', $store->jobs[10][0]);
+        $this->assertSame(1, $client->created['thirdparties']);
+
+        // Manual link refuses a third party linked to another provider.
+        $this->expectException(\RuntimeException::class);
+        $sync->link(10, 5);
+    }
+
+    private function dolibarr_providers(): array
+    {
+        $p = fn($id, $name, $nif) => array('id' => (string) $id, 'name' => $name, 'nif' => $nif,
+            'address' => 'Masia Can Mayol, s/n ', 'zip' => '08735 ', 'city' => 'Vilobí', 'phone1' => '',
+            'phone2' => null, 'email' => 'info@example.org', 'web' => '', 'active' => '1');
+        return array(
+            2 => $p(2, 'La Rural', ''),
+            4 => $p(4, 'BOLET BEN FET', ''),
+            10 => $p(10, 'Can Galderic', 'G65721490'),
+            12 => $p(12, 'Loxarel', 'B59915249'),
+            22 => $p(22, 'Can Calopa', 'B01985456'),
+            25 => $p(25, 'Al Mercat', 'G65721490'),
+            30 => $p(30, 'Recovered', ''),
+        );
+    }
+
+    private function dolibarr_thirdparties_setup(): array
+    {
+        $this->require_dolibarr_bridge();
+        require_once __ROOT__ . 'php/bridges/dolibarr/ThirdpartiesSync.php';
+        $client = $this->dolibarr_fake_client();
+        $client->docs['thirdparties'] = array(
+            5 => array('id' => 5, 'name' => 'BOLET BEN FET', 'ref_ext' => null, 'idprof1' => '', 'status' => 1),
+            6 => array('id' => 6, 'name' => 'Can Calopa', 'ref_ext' => null, 'idprof1' => 'B01985456', 'status' => 1),
+            7 => array('id' => 7, 'name' => 'Can Galderic', 'ref_ext' => null, 'idprof1' => 'G65721490', 'status' => 1),
+            8 => array('id' => 8, 'name' => 'La  Rural', 'ref_ext' => null, 'idprof1' => '', 'status' => 1),
+            21 => array('id' => 21, 'name' => 'Old name', 'ref_ext' => 'aixada-provider-30', 'idprof1' => '', 'status' => 1),
+        );
+        $store = new class($this->dolibarr_providers()) extends \Aixada\Bridge\Dolibarr\Store {
+            public array $map = array('provider|4' => 5);
+            public array $jobs = array();
+            public function __construct(public array $providers) {}
+            public function getMap(string $entity, string $aixada_id): ?int { return $this->map["{$entity}|{$aixada_id}"] ?? null; }
+            public function setMap(string $entity, string $aixada_id, int $dolibarr_id): void { $this->map["{$entity}|{$aixada_id}"] = $dolibarr_id; }
+            public function getAixadaId(string $entity, int $dolibarr_id): ?string
+            {
+                foreach ($this->map as $k => $v) {
+                    [$e, $a] = explode('|', $k, 2);
+                    if ($e === $entity && $v === $dolibarr_id) { return $a; }
+                }
+                return null;
+            }
+            public function getProvider(int $id): ?array { return $this->providers[$id] ?? null; }
+            public function countProvidersWithNif(string $nif): int
+            {
+                return count(array_filter($this->providers,
+                    fn($p) => \Aixada\Bridge\Dolibarr\ThirdpartiesSync::normalizeNif($p['nif']) === $nif));
+            }
+            public function startJob(int $job_id): void {}
+            public function finishJob(int $job_id, string $status, ?string $error = null): void { $this->jobs[$job_id] = array($status, $error); }
+            public function lock(string $name): bool { return true; }
+            public function unlock(string $name): void {}
+        };
+        $sync = new \Aixada\Bridge\Dolibarr\ThirdpartiesSync($client, $store);
+        return array($sync, $store, $client);
+    }
+
     private function require_dolibarr_bridge(): void
     {
         if (version_compare(PHP_VERSION, '8.1.0') < 0) {
@@ -514,7 +670,9 @@ class PHPUnit_aixada_tests extends TestCase
         $this->define_root();
         require_once __ROOT__ . 'php/utilities/http.php';
         require_once __ROOT__ . 'php/bridges/dolibarr/Store.php';
+        require_once __ROOT__ . 'php/bridges/dolibarr/Sync.php';
         require_once __ROOT__ . 'php/bridges/dolibarr/OrdersSync.php';
+        require_once __ROOT__ . 'php/bridges/dolibarr/ThirdpartiesSync.php';
     }
 
     private function dolibarr_order(): array
@@ -578,13 +736,42 @@ class PHPUnit_aixada_tests extends TestCase
     private function dolibarr_fake_client()
     {
         return new class {
-            public array $docs = array('orders' => array(), 'supplierorders' => array());
-            public array $created = array('orders' => 0, 'supplierorders' => 0);
+            public array $docs = array('orders' => array(), 'supplierorders' => array(), 'thirdparties' => array());
+            public array $created = array('orders' => 0, 'supplierorders' => 0, 'thirdparties' => 0);
+            public int $listCalls = 0;
             public bool $recargo = false;
             public array $updated = array();
             private int $next = 1000;
 
             public function addOrder(array $d) { return $this->add('orders', $d); }
+
+            // Third parties (like Dolibarr: empty list -> 404, status kept as given)
+            public function addThirdparty(array $d)
+            {
+                $id = $this->next++;
+                $this->docs['thirdparties'][$id] = array_merge(array('id' => $id, 'ref_ext' => null, 'idprof1' => '', 'status' => 1), $d);
+                $this->created['thirdparties']++;
+                return $id;
+            }
+            public function getThirdparty(int $id) { return $this->get('thirdparties', $id); }
+            public function updateThirdparty(int $id, array $d) { return $this->update('thirdparties', $id, $d); }
+            public function getThirdparties(array $q = array())
+            {
+                $this->listCalls++;
+                $all = array_values($this->docs['thirdparties']);
+                if (isset($q['sqlfilters'])) {
+                    preg_match("/^\\(t\\.(\\w+):(=|like):'(.*)'\\)$/", $q['sqlfilters'], $m);
+                    $col = array('ref_ext' => 'ref_ext', 'siren' => 'idprof1', 'nom' => 'name')[$m[1]];
+                    $re = '/^' . str_replace(array('%', '_'), array('.*', '.'), preg_quote($m[3], '/')) . '$/iu';
+                    $all = array_values(array_filter($all, fn($t) => $m[2] === '='
+                        ? (string) ($t[$col] ?? '') === $m[3]
+                        : (bool) preg_match($re, (string) ($t[$col] ?? ''))));
+                }
+                if (!$all) {
+                    throw new \Exception('{"error":{"code":404,"message":"Not Found: No third parties found"}}', 404);
+                }
+                return $all;
+            }
             public function addSupplierOrder(array $d) { return $this->add('supplierorders', $d); }
             public function getOrder(int $id) { return $this->get('orders', $id); }
             public function getSupplierOrder(int $id) { return $this->get('supplierorders', $id); }

@@ -2,7 +2,6 @@
 
 namespace Aixada\Bridge\Dolibarr;
 
-use Exception;
 use RuntimeException;
 use Throwable;
 
@@ -28,7 +27,7 @@ use Throwable;
  * After each create, the totals Dolibarr computed are compared with the
  * expected ones; any difference fails the job.
  */
-final class OrdersSync
+final class OrdersSync extends Sync
 {
     public const MODULE = 'orders';
     public const OPER_SYNC = 'sync';
@@ -37,53 +36,14 @@ final class OrdersSync
     /** Dolibarr status of a draft order (supplier and customer). */
     private const DRAFT = 0;
 
-    /**
-     * @param object $client Dolibarr API client. Either an instance of
-     *                       Dolibarr (its static methods are called through
-     *                       the instance) or a fake with the same methods.
-     */
-    public function __construct(
-        private object $client,
-        private Store $store,
-        private array $options = array()
-    ) {
-    }
-
-    /* ---------------------------------------------------------------------
-     * Jobs
-     * ------------------------------------------------------------------- */
-
-    /**
-     * Run one queue job. Never throws: errors are stored on the job and logged.
-     *
-     * @param array{id: int, oper: string, aixada_id: int} $job
-     */
-    public function runJob(array $job): void
+    protected function handle(string $oper, int $aixada_id): void
     {
-        $lock = 'aixada_dolibarr_orders_' . $job['aixada_id'];
-        if (!$this->store->lock($lock)) {
-            // Another process is working on this order; the job stays pending.
-            return;
-        }
-
-        try {
-            $this->store->startJob($job['id']);
-
-            if ($job['oper'] === self::OPER_SYNC) {
-                $this->syncOrder($job['aixada_id']);
-            } elseif ($job['oper'] === self::OPER_REMOVE) {
-                $this->removeOrder($job['aixada_id']);
-            } else {
-                throw new RuntimeException("Unknown oper '{$job['oper']}'");
-            }
-
-            $this->store->finishJob($job['id'], Store::STATUS_DONE);
-        } catch (Throwable $e) {
-            $msg = self::describeError($e);
-            $this->store->finishJob($job['id'], Store::STATUS_FAILED, $msg);
-            error_log("[dolibarr] orders job {$job['id']} ({$job['oper']} order {$job['aixada_id']}) failed: {$msg}");
-        } finally {
-            $this->store->unlock($lock);
+        if ($oper === self::OPER_SYNC) {
+            $this->syncOrder($aixada_id);
+        } elseif ($oper === self::OPER_REMOVE) {
+            $this->removeOrder($aixada_id);
+        } else {
+            throw new RuntimeException("Unknown oper '{$oper}'");
         }
     }
 
@@ -267,41 +227,6 @@ final class OrdersSync
         $this->checkTotals($entity, $id, $doc['expected'], $created);
 
         return $id;
-    }
-
-    private function findByRefExt(string $list, string $ref_ext): ?int
-    {
-        try {
-            $found = $this->client->$list(array(
-                'sqlfilters' => "(t.ref_ext:=:'" . $ref_ext . "')",
-                'limit' => 2,
-            ));
-        } catch (Exception $e) {
-            if ($e->getCode() === 404) {
-                return null; // Dolibarr answers 404 on an empty list.
-            }
-            throw $e;
-        }
-
-        if (!is_array($found) || count($found) === 0) {
-            return null;
-        }
-        if (count($found) > 1) {
-            throw new RuntimeException("more than one Dolibarr document with ref_ext {$ref_ext}");
-        }
-        return (int) reset($found)['id'];
-    }
-
-    private function fetchOrNull(string $get, int $id): ?array
-    {
-        try {
-            return $this->client->$get($id);
-        } catch (Exception $e) {
-            if ($e->getCode() === 404) {
-                return null;
-            }
-            throw $e;
-        }
     }
 
     /** @param array{ht: int, tva: int, localtax1: int} $expected cents */
@@ -500,12 +425,6 @@ final class OrdersSync
         return false;
     }
 
-    /** Trim and collapse whitespace (Aixada names often end with a space). */
-    private static function cleanText(?string $text): string
-    {
-        return trim((string) preg_replace('/\s+/u', ' ', (string) $text));
-    }
-
     private static function revTaxProductId(array $options): ?int
     {
         if (!isset($options['rev_tax_product_id']) || $options['rev_tax_product_id'] === '') {
@@ -531,30 +450,6 @@ final class OrdersSync
         $doc['expected']['tva'] += $tva;
     }
 
-    /**
-     * Error text safe to store and log: no API key, no URL, no headers.
-     */
-    public static function describeError(Throwable $e): string
-    {
-        if ($e instanceof \Aixada\Http\Exception) {
-            // cURL messages can contain the host name.
-            return preg_match('/cURL error (\d+)/', $e->getMessage(), $m)
-                ? "Dolibarr unreachable (cURL error {$m[1]})"
-                : 'Dolibarr unreachable';
-        }
-
-        $code = (int) $e->getCode();
-        if ($code >= 400 && $code < 600) {
-            // Dolibarr::request() throws with the HTTP status and the body.
-            $body = json_decode($e->getMessage(), true);
-            $msg = is_array($body) && isset($body['error']['message'])
-                ? (string) $body['error']['message']
-                : $e->getMessage();
-            return mb_substr("HTTP {$code}: {$msg}", 0, 500);
-        }
-
-        return mb_substr($e->getMessage(), 0, 1000);
-    }
 }
 
 /**
