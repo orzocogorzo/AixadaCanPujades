@@ -800,6 +800,30 @@ class configuration_vars {
     );
 
 
+  /**
+   * Dolibarr bridge (php/bridges/dolibarr). Leave 'url' or 'apikey' empty to
+   * disable it; Aixada keeps working without it.
+   *   'url'     Base URL of Dolibarr, without trailing slash.
+   *   'apikey'  DOLAPIKEY of a dedicated Dolibarr API user. Never commit it.
+   *   'modules' Bridged modules, as module name => array of parameters for
+   *             that module (an empty array uses the defaults). A module is
+   *             enabled when its key is present. Available: 'members', 'orders'.
+   * Failed syncs are retried with: php php/bridges/dolibarr/retry.php
+   */
+  public $dolibarr = array(
+      'url' => '',
+      'apikey' => '',
+      'modules' => array(
+          // 'members' => array(),
+          // 'orders' => array(     // Purchase order (provider) + sell orders (UFs)
+          //     // Dolibarr service product for the rev tax lines of the UF orders,
+          //     // so they post to their own income account. Empty: free-text lines.
+          //     'rev_tax_product_id' => '',
+          // ),
+      ),
+  );
+
+
   // from here on follow internals of the configuration_vars class.
   private static $instance = false;
 

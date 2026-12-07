@@ -7,6 +7,10 @@ use Exception;
 
 require_once(__ROOT__ . DS . 'php' . DS . 'utilities' . DS . 'http.php');
 
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'Store.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'OrdersSync.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'AfterResponse.php');
+
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'members.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'orders.php');
 
@@ -30,6 +34,38 @@ final class Dolibarr
         }
 
         return true;
+    }
+
+    /**
+     * True when the bridge is enabled and $module is a key of
+     * $dolibarr['modules'] in local_config/config.php:
+     *
+     *   'modules' => array('orders' => array(), 'members' => array('type' => 2)),
+     */
+    final public static function moduleEnabled(string $module)
+    {
+        if (!self::enabled()) {
+            return false;
+        }
+
+        $modules = self::config()['modules'];
+
+        return is_array($modules) && array_key_exists($module, $modules);
+    }
+
+    /**
+     * Parameters of $module ($dolibarr['modules'][$module]), or an empty
+     * array when the module has none or is not configured.
+     */
+    final public static function moduleConfig(string $module): array
+    {
+        $modules = self::config()['modules'];
+
+        if (!is_array($modules) || !isset($modules[$module]) || !is_array($modules[$module])) {
+            return array();
+        }
+
+        return $modules[$module];
     }
 
     final public static function config()
@@ -112,9 +148,14 @@ final class Dolibarr
         return self::request('PUT', "orders/{$order_id}", body: $data, json: true)->json();
     }
 
-    final public static function deleteOrder(array $order_id)
+    final public static function getOrder(int $order_id, array $query = array())
     {
-        self::request('POST', "orders/{$order_id}");
+        return self::request('GET', "orders/{$order_id}", query: $query)->json();
+    }
+
+    final public static function deleteOrder(int $order_id)
+    {
+        self::request('DELETE', "orders/{$order_id}");
 
         return true;
     }

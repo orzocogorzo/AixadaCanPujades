@@ -284,6 +284,377 @@ class PHPUnit_aixada_tests extends TestCase
         $this->assertEquals(true, $error_occurred);
     }
 
+    //————————————————————————— Dolibarr bridge: orders ——————————————————————————
+
+    #[Test]
+    #[TestDox('Dolibarr orders: payloads, rounding and expected totals')]
+    public function test_dolibarr_orders_build_documents(): void
+    {
+        $this->require_dolibarr_bridge();
+        $S = '\Aixada\Bridge\Dolibarr\OrdersSync';
+
+        $docs = $S::buildDocuments($this->dolibarr_order(), $this->dolibarr_rows());
+
+        // Supplier order: one line per product and UF, never rev tax.
+        $supplier = $docs['supplier'];
+        $this->assertSame('aixada-order-7', $supplier['payload']['ref_ext']);
+        $this->assertSame(
+            array('Pa [PA-1] - UF 1', 'Pa [PA-1] - UF 2', 'Oli - UF 2'),
+            array_column($supplier['payload']['lines'], 'desc')
+        );
+        $this->assertSame(array(0, 0, 0), array_column($supplier['payload']['lines'], 'product_type'));
+        $this->assertSame(array('0', '0', '0'), array_column($supplier['payload']['lines'], 'localtax1_tx'));
+        $this->assertSame('1.5000', $supplier['payload']['lines'][0]['qty']);
+        $this->assertSame('1.23', $supplier['payload']['lines'][0]['subprice']);
+        $this->assertSame('4.00', $supplier['payload']['lines'][0]['tva_tx']);
+        // 1.85 + 2.46 + 2.10 ; VAT 0.07 + 0.10 + 0.44
+        $this->assertSame(array('ht' => 641, 'tva' => 61, 'localtax1' => 0), $supplier['expected']);
+
+        // UF 1: Pa 1.5 x 1.23 = 1.845 -> 1.85 (VAT 4% 0.07) + rev 5% of 1.85 = 0.09 (VAT 0.00)
+        $uf1 = $docs['ufs'][1];
+        $this->assertSame('aixada-order-7-uf-1', $uf1['payload']['ref_ext']);
+        $this->assertCount(2, $uf1['payload']['lines']);
+        $rev = $uf1['payload']['lines'][1];
+        $this->assertSame('Impost revolucionari 5.00 % (IVA 4.00 %)', $rev['desc']);
+        $this->assertSame(array(1, '1.0000', '0.09', '4.00', '0'),
+            array($rev['product_type'], $rev['qty'], $rev['subprice'], $rev['tva_tx'], $rev['localtax1_tx']));
+        $this->assertArrayNotHasKey('fk_product', $rev);
+        $this->assertSame(array('ht' => 194, 'tva' => 7, 'localtax1' => 0), $uf1['expected']);
+
+        // UF 2: one rev line per VAT rate. Pa 2.46 -> rev 0.12 (4%), Oli 2.10 -> rev 0.11 (21%, VAT 0.02)
+        $uf2 = $docs['ufs'][2];
+        $this->assertSame(
+            array('Pa [PA-1]', 'Oli', 'Impost revolucionari 5.00 % (IVA 4.00 %)', 'Impost revolucionari 5.00 % (IVA 21.00 %)'),
+            array_column($uf2['payload']['lines'], 'desc')
+        );
+        $this->assertSame(array('0.12', '0.11'), array_column(array_slice($uf2['payload']['lines'], 2), 'subprice'));
+        $this->assertSame(array('ht' => 479, 'tva' => 56, 'localtax1' => 0), $uf2['expected']);
+
+        // Rev tax product configured: used on rev lines only.
+        $docs = $S::buildDocuments($this->dolibarr_order(), $this->dolibarr_rows(), array('rev_tax_product_id' => '42'));
+        $this->assertSame(42, $docs['ufs'][2]['payload']['lines'][3]['fk_product']);
+        $this->assertArrayNotHasKey('fk_product', $docs['ufs'][2]['payload']['lines'][0]);
+        $this->assertFalse($S::hasFreeTextRevTax($docs, array('rev_tax_product_id' => 42)));
+
+        $this->expectException(\RuntimeException::class);
+        $S::buildDocuments($this->dolibarr_order(), $this->dolibarr_rows(), array('rev_tax_product_id' => 'abc'));
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: product names are trimmed')]
+    public function test_dolibarr_orders_trim_names(): void
+    {
+        $this->require_dolibarr_bridge();
+        $row = array('product_id' => '30', 'product_name' => " Cava  Brut\tNature Reserva ",
+            'custom_product_ref' => ' CV-1 ', 'iva_percent' => '21.00', 'rev_tax_percent' => '0.00',
+            'unit_price' => '10.00', 'qty' => '1.0000', 'uf_id' => '3');
+        $docs = \Aixada\Bridge\Dolibarr\OrdersSync::buildDocuments($this->dolibarr_order(), array($row));
+        $this->assertSame('Cava Brut Nature Reserva [CV-1]', $docs['ufs'][3]['payload']['lines'][0]['desc']);
+        $this->assertSame('Cava Brut Nature Reserva [CV-1] - UF 3', $docs['supplier']['payload']['lines'][0]['desc']);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr bridge: deferred tasks run once, isolated, output discarded')]
+    public function test_dolibarr_after_response(): void
+    {
+        $this->require_dolibarr_bridge();
+        require_once __ROOT__ . 'php/bridges/dolibarr/AfterResponse.php';
+        $A = '\Aixada\Bridge\Dolibarr\AfterResponse';
+        $ran = array();
+        $A::add(function () use (&$ran) { $ran[] = 1; echo 'noise'; });
+        $A::add(function () { throw new \RuntimeException('boom'); });
+        $A::add(function () use (&$ran) { $ran[] = 3; });
+
+        ob_start();
+        $A::run();
+        $A::run(); // second call: nothing left to run
+        $printed = ob_get_clean();
+
+        $this->assertSame(array(1, 3), $ran);
+        $this->assertSame('', $printed);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: purchase order cancels out the UF orders to the cent')]
+    public function test_dolibarr_orders_exact_cancellation(): void
+    {
+        $this->require_dolibarr_bridge();
+        // 0.33 x 1.5 = 0.495 -> 0.50 per UF; one aggregated line would give 0.99, not 1.00.
+        $row = array('product_id' => '20', 'product_name' => 'Ou', 'custom_product_ref' => null,
+            'iva_percent' => '10.00', 'rev_tax_percent' => '3.00', 'unit_price' => '0.33', 'qty' => '1.5000');
+        $docs = \Aixada\Bridge\Dolibarr\OrdersSync::buildDocuments(
+            $this->dolibarr_order(), array($row + array('uf_id' => '1'), $row + array('uf_id' => '2'))
+        );
+
+        $this->assertSame(100, $docs['supplier']['expected']['ht']);
+        $products = 0;
+        foreach ($docs['ufs'] as $doc) {
+            foreach ($doc['payload']['lines'] as $line) {
+                if ($line['product_type'] === 0) {
+                    $products += \Aixada\Bridge\Dolibarr\Money::mulRound(
+                        \Aixada\Bridge\Dolibarr\Money::toCents($line['subprice']),
+                        \Aixada\Bridge\Dolibarr\Money::toUnits4($line['qty']), 10000);
+                }
+            }
+        }
+        $this->assertSame($docs['supplier']['expected']['ht'], $products);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: sync is idempotent and resumes after a failure')]
+    public function test_dolibarr_orders_sync_idempotent(): void
+    {
+        $this->require_dolibarr_bridge();
+        $store = $this->dolibarr_fake_store();
+        $client = $this->dolibarr_fake_client();
+        $sync = new \Aixada\Bridge\Dolibarr\OrdersSync($client, $store);
+
+        // UF 2 has no thirdparty yet: the rest is created, the job fails.
+        unset($store->map['uf|2']);
+        try {
+            $sync->syncOrder(7);
+            $this->fail('expected an exception');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('UF 2 has no Dolibarr thirdparty', $e->getMessage());
+        }
+        $this->assertSame(1, $client->created['supplierorders']);
+        $this->assertSame(1, $client->created['orders']);
+
+        // Map UF 2 and retry: only the missing order is created.
+        $store->map['uf|2'] = 502;
+        $sync->syncOrder(7);
+        $sync->syncOrder(7);
+        $this->assertSame(1, $client->created['supplierorders']);
+        $this->assertSame(2, $client->created['orders']);
+
+        // Supplier order: ref_ext set by update after create, date = order date.
+        $supplier = $client->docs['supplierorders'][$store->map['supplierorder|7']];
+        $this->assertSame('aixada-order-7', $supplier['ref_ext']);
+        $this->assertSame(strtotime('2026-12-10 12:00:00'), $supplier['date']);
+        $this->assertSame(
+            array(array('supplierorders', $store->map['supplierorder|7'], array('ref_ext' => 'aixada-order-7'))),
+            $client->updated
+        );
+
+        // The supplier order mapping is lost: found again by ref_ext, not recreated.
+        unset($store->map['supplierorder|7']);
+        $sync->syncOrder(7);
+        $this->assertSame(1, $client->created['supplierorders']);
+
+        // The mapping is lost but the document exists: found by ref_ext.
+        unset($store->map['order|7-2']);
+        $sync->syncOrder(7);
+        $this->assertSame(2, $client->created['orders']);
+        $this->assertArrayHasKey('order|7-2', $store->map);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: totals that differ from Aixada fail the job')]
+    public function test_dolibarr_orders_totals_mismatch(): void
+    {
+        $this->require_dolibarr_bridge();
+        $store = $this->dolibarr_fake_store();
+        $client = $this->dolibarr_fake_client();
+        $client->recargo = true; // recargo de equivalencia enabled in Dolibarr
+        $sync = new \Aixada\Bridge\Dolibarr\OrdersSync($client, $store);
+
+        $sync->runJob(array('id' => 1, 'oper' => 'sync', 'aixada_id' => 7));
+        $this->assertSame('failed', $store->jobs[1][0]);
+        $this->assertStringContainsString('localtax1 expected 0.00', $store->jobs[1][1]);
+        // Documents are mapped anyway, so a retry never creates them twice.
+        $this->assertArrayHasKey('supplierorder|7', $store->map);
+        $this->assertArrayHasKey('order|7-1', $store->map);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: reopen deletes drafts only')]
+    public function test_dolibarr_orders_remove(): void
+    {
+        $this->require_dolibarr_bridge();
+        $store = $this->dolibarr_fake_store();
+        $client = $this->dolibarr_fake_client();
+        $sync = new \Aixada\Bridge\Dolibarr\OrdersSync($client, $store);
+        $sync->syncOrder(7);
+
+        // The UF 1 order was validated in Dolibarr meanwhile.
+        $client->docs['orders'][$store->map['order|7-1']]['status'] = 1;
+
+        try {
+            $sync->removeOrder(7);
+            $this->fail('expected an exception');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('no longer a draft', $e->getMessage());
+        }
+        $this->assertArrayNotHasKey('supplierorder|7', $store->map);
+        $this->assertArrayNotHasKey('order|7-2', $store->map);
+        $this->assertArrayHasKey('order|7-1', $store->map);
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr orders: error messages never contain the URL')]
+    public function test_dolibarr_orders_describe_error(): void
+    {
+        $this->require_dolibarr_bridge();
+        $e = new \Aixada\Http\Exception(
+            'cURL error 6: Could not resolve host: erp.example.org', 0, null, 'https://erp.example.org/api'
+        );
+        $msg = \Aixada\Bridge\Dolibarr\OrdersSync::describeError($e);
+        $this->assertSame('Dolibarr unreachable (cURL error 6)', $msg);
+
+        $e = new \Exception('{"error":{"code":400,"message":"Bad Request: socid"}}', 400);
+        $this->assertSame('HTTP 400: Bad Request: socid',
+            \Aixada\Bridge\Dolibarr\OrdersSync::describeError($e));
+    }
+
+    private function require_dolibarr_bridge(): void
+    {
+        if (version_compare(PHP_VERSION, '8.1.0') < 0) {
+            $this->markTestSkipped('The Dolibarr bridge needs PHP >= 8.1');
+        }
+        $this->define_root();
+        require_once __ROOT__ . 'php/utilities/http.php';
+        require_once __ROOT__ . 'php/bridges/dolibarr/Store.php';
+        require_once __ROOT__ . 'php/bridges/dolibarr/OrdersSync.php';
+    }
+
+    private function dolibarr_order(): array
+    {
+        return array(
+            'id' => '7', 'provider_id' => '3', 'provider_name' => 'Forn',
+            'date_for_order' => '2026-12-10', 'revision_status' => '1',
+        );
+    }
+
+    private function dolibarr_rows(): array
+    {
+        $pa = array('product_id' => '10', 'product_name' => 'Pa', 'custom_product_ref' => 'PA-1',
+            'iva_percent' => '4.00', 'rev_tax_percent' => '5.00', 'unit_price' => '1.23');
+        $oli = array('product_id' => '11', 'product_name' => 'Oli', 'custom_product_ref' => null,
+            'iva_percent' => '21.00', 'rev_tax_percent' => '5.00', 'unit_price' => '2.10');
+        return array(
+            $pa + array('uf_id' => '1', 'qty' => '1.5000'),
+            $pa + array('uf_id' => '2', 'qty' => '2.0000'),
+            $oli + array('uf_id' => '2', 'qty' => '1.0000'),
+            $oli + array('uf_id' => '2', 'qty' => '0.0000'),
+        );
+    }
+
+    private function dolibarr_fake_store()
+    {
+        $order = $this->dolibarr_order();
+        $rows = $this->dolibarr_rows();
+        return new class($order, $rows) extends \Aixada\Bridge\Dolibarr\Store {
+            public array $map = array('provider|3' => 300, 'uf|1' => 501, 'uf|2' => 502);
+            public array $jobs = array();
+            public function __construct(private array $order, private array $rows) {}
+            public function getMap(string $entity, string $aixada_id): ?int
+            { return $this->map["{$entity}|{$aixada_id}"] ?? null; }
+            public function findMaps(string $entity, string $aixada_id): array
+            {
+                $out = array();
+                foreach ($this->map as $k => $v) {
+                    [$e, $a] = explode('|', $k, 2);
+                    if ($e === $entity && ($a === $aixada_id || str_starts_with($a, "{$aixada_id}-"))) {
+                        $out[$a] = $v;
+                    }
+                }
+                return $out;
+            }
+            public function setMap(string $entity, string $aixada_id, int $dolibarr_id): void
+            { $this->map["{$entity}|{$aixada_id}"] = $dolibarr_id; }
+            public function deleteMap(string $entity, string $aixada_id): void
+            { unset($this->map["{$entity}|{$aixada_id}"]); }
+            public function startJob(int $job_id): void {}
+            public function finishJob(int $job_id, string $status, ?string $error = null): void
+            { $this->jobs[$job_id] = array($status, $error); }
+            public function lock(string $name): bool { return true; }
+            public function unlock(string $name): void {}
+            public function getOrder(int $order_id): ?array
+            { return $order_id === 7 ? $this->order : null; }
+            public function getOrderLines(int $order_id): array { return $this->rows; }
+        };
+    }
+
+    private function dolibarr_fake_client()
+    {
+        return new class {
+            public array $docs = array('orders' => array(), 'supplierorders' => array());
+            public array $created = array('orders' => 0, 'supplierorders' => 0);
+            public bool $recargo = false;
+            public array $updated = array();
+            private int $next = 1000;
+
+            public function addOrder(array $d) { return $this->add('orders', $d); }
+            public function addSupplierOrder(array $d) { return $this->add('supplierorders', $d); }
+            public function getOrder(int $id) { return $this->get('orders', $id); }
+            public function getSupplierOrder(int $id) { return $this->get('supplierorders', $id); }
+            public function getOrders(array $q) { return $this->find('orders', $q); }
+            public function getSupplierOrders(array $q) { return $this->find('supplierorders', $q); }
+            public function deleteOrder(int $id) { unset($this->docs['orders'][$id]); return true; }
+            public function updateOrder(int $id, array $d) { return $this->update('orders', $id, $d); }
+            public function updateSupplierOrder(int $id, array $d) { return $this->update('supplierorders', $id, $d); }
+            public function deleteSupplierOrder(int $id) { unset($this->docs['supplierorders'][$id]); return true; }
+
+            // Computes totals the way Dolibarr does by default (per line).
+            private function add(string $type, array $d)
+            {
+                $M = '\Aixada\Bridge\Dolibarr\Money';
+                $ht = $tva = $lt1 = 0;
+                foreach ($d['lines'] as $l) {
+                    $line = $M::mulRound($M::toCents($l['subprice']), $M::toUnits4($l['qty']), 10000);
+                    $ht += $line;
+                    $tva += $M::mulRound($line, $M::toBasisPoints($l['tva_tx']), 10000);
+                    if ($this->recargo) {
+                        // Dolibarr ignores localtax1_tx and uses its VAT dictionary (ES).
+                        $re = array('0.00' => 0, '4.00' => 50, '10.00' => 140, '21.00' => 520)[$l['tva_tx']];
+                        $lt1 += $M::mulRound($line, $re, 10000);
+                    }
+                }
+                $id = $this->next++;
+                // Like Dolibarr 24: supplier orders drop ref_ext on create and
+                // take their date from date_commande (the API overwrites 'date').
+                $is_supplier = $type === 'supplierorders';
+                $this->docs[$type][$id] = array('id' => $id, 'status' => 0,
+                    'ref_ext' => $is_supplier ? null : $d['ref_ext'],
+                    'date' => $is_supplier ? ($d['date_commande'] ?? time()) : $d['date'],
+                    'total_ht' => $M::format($ht) . '000000', 'total_tva' => $M::format($tva),
+                    'total_localtax1' => $M::format($lt1));
+                $this->created[$type]++;
+                return $id;
+            }
+
+            private function update(string $type, int $id, array $d)
+            {
+                $this->get($type, $id);
+                $this->docs[$type][$id] = array_merge($this->docs[$type][$id], $d);
+                $this->updated[] = array($type, $id, $d);
+                return $this->get($type, $id);
+            }
+
+            private function get(string $type, int $id)
+            {
+                if (!isset($this->docs[$type][$id])) {
+                    throw new \Exception('{"error":{"code":404,"message":"Not found"}}', 404);
+                }
+                $doc = $this->docs[$type][$id];
+                if ($type === 'supplierorders') {
+                    $doc['ref_ext'] = null; // Like Dolibarr 24: fetch() does not read it.
+                }
+                return $doc;
+            }
+
+            private function find(string $type, array $q)
+            {
+                preg_match("/t\\.ref_ext:=:'([^']*)'/", $q['sqlfilters'], $m);
+                $out = array_values(array_filter($this->docs[$type], fn($d) => $d['ref_ext'] === $m[1]));
+                if (!$out) {
+                    throw new \Exception('{"error":{"code":404,"message":"No order found"}}', 404);
+                }
+                return $out;
+            }
+        };
+    }
+
     //———————————————— Funciones internas para los test —————————————————————————
 
     // Definir __ROOT__ y DS tal como lo hace Aixada
