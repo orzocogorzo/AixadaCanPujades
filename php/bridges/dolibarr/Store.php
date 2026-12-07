@@ -216,6 +216,66 @@ class Store
         return $out;
     }
 
+    /**
+     * All providers, as getProvider() returns them, keyed by id. One query;
+     * used to see what an import changed.
+     *
+     * @return array<int, array<string, string|null>>
+     */
+    public function getProviders(): array
+    {
+        $rs = DBWrap::get_instance()->Execute(
+            'select id, name, nif, address, zip, city, phone1, phone2, email, web, active
+            from aixada_provider order by id;'
+        );
+        $out = array();
+        while ($row = $rs->fetch_assoc()) {
+            $out[(int) $row['id']] = $row;
+        }
+        return $out;
+    }
+
+    /* -------------------------------------------------------------------
+     * Aixada UFs (read only), for MembersSync. A UF's "main member" is its
+     * oldest active member; its email comes from the member's user.
+     * ------------------------------------------------------------------- */
+
+    private const UF_SELECT = "select u.id, u.name, u.active,
+            m.id as member_id, m.name as member_name, m.nif, m.address, m.zip, m.city,
+            m.phone1, m.phone2, m.bank_name, m.bank_account,
+            (select us.email from aixada_user us where us.member_id = m.id order by us.id limit 1) as email
+        from aixada_uf u
+        left join aixada_member m on m.id = (
+            select min(m2.id) from aixada_member m2 where m2.uf_id = u.id and m2.active = 1)";
+
+    /** @return array<string, string|null>|null */
+    public function getUf(int $uf_id): ?array
+    {
+        $row = get_row_query(array(self::UF_SELECT . ' where u.id = :1;', $uf_id));
+        return $row ? self::ufRow($row) : null;
+    }
+
+    /** @return array<int, array<string, string|null>> all UFs keyed by id */
+    public function getUfs(): array
+    {
+        $rs = DBWrap::get_instance()->Execute(self::UF_SELECT . ' order by u.id;');
+        $out = array();
+        while ($row = $rs->fetch_assoc()) {
+            $out[(int) $row['id']] = self::ufRow($row);
+        }
+        return $out;
+    }
+
+    private static function ufRow(array $row): array
+    {
+        $out = array();
+        foreach (array('id', 'name', 'active', 'member_id', 'member_name', 'nif', 'address', 'zip', 'city',
+            'phone1', 'phone2', 'bank_name', 'bank_account', 'email') as $k) {
+            $out[$k] = $row[$k];
+        }
+        return $out;
+    }
+
     /** @return list<int> */
     public function providerIds(bool $only_active = false): array
     {

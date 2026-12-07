@@ -24,12 +24,13 @@ require_once(__ROOT__ . 'php' . DS . 'utilities' . DS . 'general.php');
 require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 use Aixada\Bridge\Dolibarr\Dolibarr;
+use Aixada\Bridge\Dolibarr\MembersSync;
 use Aixada\Bridge\Dolibarr\OrdersSync;
 use Aixada\Bridge\Dolibarr\Store;
 use Aixada\Bridge\Dolibarr\ThirdpartiesSync;
 
 // Third parties first: an order sync can depend on a provider's mapping.
-$modules = array(ThirdpartiesSync::class, OrdersSync::class);
+$modules = array(ThirdpartiesSync::class, MembersSync::class, OrdersSync::class);
 
 $store = Store::instance();
 $left = 0;

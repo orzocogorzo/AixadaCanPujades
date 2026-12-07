@@ -509,6 +509,26 @@ class PHPUnit_aixada_tests extends TestCase
     //——————————————————————— Dolibarr bridge: third parties ———————————————————————
 
     #[Test]
+    #[TestDox('Dolibarr thirdparties: an import syncs only new and changed providers')]
+    public function test_dolibarr_thirdparties_import_diff(): void
+    {
+        $this->require_dolibarr_bridge();
+        $T = '\Aixada\Bridge\Dolibarr\ThirdpartiesSync';
+        $before = $this->dolibarr_providers();
+        $after = $before;
+
+        $after[12]['address'] = '  ' . $after[12]['address'] . ' '; // whitespace only: not a change
+        $after[22]['phone1'] = '930000000';                         // changed
+        $after[25]['active'] = 0;                                    // deactivated
+        $after[2]['phone2'] = '930000001';                           // phone2 is not synced
+        $after[99] = array('id' => 99, 'name' => 'New provider', 'nif' => '', 'address' => '', 'zip' => '',
+            'city' => '', 'phone1' => '', 'phone2' => '', 'email' => '', 'web' => '', 'active' => 1);
+
+        $this->assertSame(array(22, 25, 99), $T::changedProviders($T::snapshot($before), $T::snapshot($after)));
+        $this->assertSame(array(), $T::changedProviders($T::snapshot($before), $T::snapshot($before)));
+    }
+
+    #[Test]
     #[TestDox('Dolibarr thirdparties: provider fields for create and update')]
     public function test_dolibarr_thirdparties_fields(): void
     {
@@ -605,6 +625,174 @@ class PHPUnit_aixada_tests extends TestCase
         $sync->link(10, 5);
     }
 
+    //——————————————————————— Dolibarr bridge: UFs and members ———————————————————————
+
+    #[Test]
+    #[TestDox('Dolibarr members: third party and member fields, names and IBAN')]
+    public function test_dolibarr_members_fields(): void
+    {
+        $this->require_dolibarr_bridge();
+        $M = '\Aixada\Bridge\Dolibarr\MembersSync';
+        $uf = $this->dolibarr_ufs()[5];
+
+        $tp = $M::thirdpartyFields($uf, true);
+        $this->assertSame(array('Joana Puig Vidal', 'cv05', 1, 0, 1, 'aixada-uf-5', -1, 4),
+            array($tp['name'], $tp['name_alias'], $tp['client'], $tp['fournisseur'], $tp['status'], $tp['ref_ext'],
+                $tp['code_client'], $tp['country_id']));
+        $this->assertArrayNotHasKey('idprof1', $M::thirdpartyFields($uf, false)); // empty: not sent on update
+
+        $new = $M::memberFields($uf, 77, 2, null);
+        $this->assertSame(array(77, 'aixada-uf-5', 'Joana', 'Puig Vidal', 2, 'phy', '600000005'),
+            array($new['socid'], $new['ref_ext'], $new['firstname'], $new['lastname'], $new['typeid'], $new['morphy'],
+                $new['phone_mobile']));
+        $this->assertArrayNotHasKey('statut', $new);
+
+        // Same person, split differently in Dolibarr: the names are kept.
+        $upd = $M::memberFields($uf, 77, 2, array('firstname' => 'Joana Puig', 'lastname' => 'Vidal'));
+        $this->assertArrayNotHasKey('firstname', $upd);
+        $this->assertArrayNotHasKey('typeid', $upd);
+        $this->assertSame(array('', 'Admin'), $M::splitName('Admin'));
+
+        $this->assertTrue($M::validIban($M::normalizeIban('es91 2100 0418 4502 0005 1332')));
+        $this->assertFalse($M::validIban($M::normalizeIban('ES92 2100 0418 4502 0005 1332')));
+        $this->assertFalse($M::validIban($M::normalizeIban('2100 0418 4502 0005 1332'))); // CCC, not an IBAN
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr members: existing UFs are linked, new ones created once; inactive ones closed')]
+    public function test_dolibarr_members_sync(): void
+    {
+        [$sync, $store, $client] = $this->dolibarr_members_setup();
+
+        // cv02 exists in Dolibarr (third party 2 by name_alias, member 7 by fk_soc, user 7).
+        $ids = $sync->syncUf(2);
+        $this->assertSame(array('thirdparty' => 2, 'member' => 7, 'user' => 7), $ids);
+        $this->assertSame(0, $client->created['thirdparties'] + $client->created['members']);
+        $this->assertSame('aixada-uf-2', $client->docs['thirdparties'][2]['ref_ext']);
+        $this->assertSame('aixada-uf-2', $client->docs['members'][7]['ref_ext']);
+        $this->assertSame('Henk', $client->docs['members'][7]['firstname']); // not re-split
+        // The member PUT copies its phone to the third party; ours is written last.
+        $this->assertSame('600000002', $client->docs['thirdparties'][2]['phone']);
+
+        // cv05 is new: third party + validated member, once.
+        $ids = $sync->syncUf(5);
+        $this->assertSame(1, $client->created['thirdparties']);
+        $this->assertSame(1, $client->created['members']);
+        $m = $client->docs['members'][$ids['member']];
+        $this->assertSame(array($ids['thirdparty'], 1, 2, 'aixada-uf-5'), array($m['socid'], $m['statut'], $m['typeid'], $m['ref_ext']));
+        $this->assertNull($ids['user']);
+        $this->assertSame(1, $client->created['bankaccounts']);
+        $this->assertSame(1, $client->bankaccounts[$ids['thirdparty']][0]['default_rib']);
+        $sync->syncUf(5);
+        unset($store->map['uf|5'], $store->map['member|5']); // mapping lost: found again by ref_ext
+        $this->assertSame($ids, $sync->syncUf(5));
+        $this->assertSame(array(1, 1), array($client->created['thirdparties'], $client->created['members']));
+        $this->assertSame(1, $client->created['bankaccounts']);
+
+        // A user created by hand on the member card is linked by the next sync.
+        $client->docs['members'][$ids['member']]['user_id'] = 40;
+        $this->assertSame(40, $sync->syncUf(5)['user']);
+        $this->assertSame(40, $store->map['user|5']);
+
+        // New IBAN: our account is updated, not duplicated.
+        $store->ufs[5]['bank_account'] = 'ES7921000813610123456789';
+        $sync->syncUf(5);
+        $this->assertCount(1, $client->bankaccounts[$ids['thirdparty']]);
+        $this->assertSame('ES7921000813610123456789', $client->bankaccounts[$ids['thirdparty']][0]['iban']);
+
+        // Deactivated: closed and resiliated, mappings kept; reactivated: reopened.
+        $store->ufs[5]['active'] = '0';
+        $sync->syncUf(5);
+        $this->assertSame(0, $client->docs['thirdparties'][$ids['thirdparty']]['status']);
+        $this->assertSame(0, $client->docs['members'][$ids['member']]['statut']);
+        $this->assertSame($ids['thirdparty'], $store->map['uf|5']);
+        $store->ufs[5]['active'] = '1';
+        $sync->syncUf(5);
+        $this->assertSame(1, $client->docs['thirdparties'][$ids['thirdparty']]['status']);
+        $this->assertSame(1, $client->docs['members'][$ids['member']]['statut']);
+
+        // Invalid IBAN: the job fails without the number in the error.
+        $store->ufs[5]['bank_account'] = 'ES00 1111 2222 3333 4444 5555';
+        $sync->runJob(array('id' => 3, 'oper' => 'sync', 'aixada_id' => 5));
+        $this->assertSame('failed', $store->jobs[3][0]);
+        $this->assertStringNotContainsString('1111', $store->jobs[3][1]);
+
+        // Same name as a free third party, no alias: blocked; excluded UF: nothing.
+        $sync->runJob(array('id' => 4, 'oper' => 'sync', 'aixada_id' => 6));
+        $this->assertSame('failed', $store->jobs[4][0]);
+        $this->assertSame(array('thirdparty' => null, 'member' => null, 'user' => null), $sync->syncUf(1));
+        $this->assertSame(1, $client->created['thirdparties']); // cv05 only
+    }
+
+    #[Test]
+    #[TestDox('Dolibarr members: a UserAndUf change syncs only the UFs it touched')]
+    public function test_dolibarr_members_diff(): void
+    {
+        $this->require_dolibarr_bridge();
+        $M = '\Aixada\Bridge\Dolibarr\MembersSync';
+        $before = $this->dolibarr_ufs();
+        $after = $before;
+        $after[2]['member_name'] .= ' ';          // whitespace only
+        $after[5]['email'] = 'new@example.org';   // updateMember
+        $after[6]['member_id'] = null;            // removeMember: last member gone
+        unset($after[1]);                         // (UFs are not deleted, but be safe)
+        $after[9] = $before[5];                   // createUF / createUserMember
+        $this->assertSame(array(1, 5, 6, 9), $M::changedUfs($M::snapshot($before), $M::snapshot($after)));
+    }
+
+    private function dolibarr_ufs(): array
+    {
+        $u = fn($id, $alias, $name, $member_id) => array('id' => (string) $id, 'name' => $alias, 'active' => '1',
+            'member_id' => $member_id, 'member_name' => $name, 'nif' => '', 'address' => 'C/ Major, 1 ', 'zip' => '08198',
+            'city' => 'Sant Cugat', 'phone1' => '60000000' . $id, 'phone2' => null, 'bank_name' => '', 'bank_account' => '',
+            'email' => "uf{$id}@example.org");
+        $ufs = array(
+            1 => $u(1, 'Admin', 'admin', '1'),
+            2 => $u(2, 'cv02', 'Henk Hobbelink', '3'),
+            5 => $u(5, 'cv05', 'Joana Puig Vidal', '8'),
+            6 => $u(6, 'cv06', 'La  Rural', '9'),
+        );
+        $ufs[5]['bank_account'] = 'ES91 2100 0418 4502 0005 1332';
+        return $ufs;
+    }
+
+    private function dolibarr_members_setup(): array
+    {
+        $this->require_dolibarr_bridge();
+        $client = $this->dolibarr_fake_client();
+        $client->docs['thirdparties'] = array(
+            2 => array('id' => 2, 'name' => 'Henk Hobbelink', 'name_alias' => 'cv02', 'client' => 1, 'ref_ext' => null, 'status' => 1),
+            8 => array('id' => 8, 'name' => 'La Rural', 'name_alias' => '', 'client' => 0, 'ref_ext' => null, 'status' => 1),
+        );
+        $client->docs['members'] = array(
+            7 => array('id' => 7, 'socid' => 2, 'user_id' => 7, 'statut' => 1, 'ref_ext' => null,
+                'firstname' => 'Henk', 'lastname' => 'Hobbelink', 'phone' => '93 000 00 00'),
+        );
+        $store = new class($this->dolibarr_ufs()) extends \Aixada\Bridge\Dolibarr\Store {
+            public array $map = array();
+            public array $jobs = array();
+            public function __construct(public array $ufs) {}
+            public function getMap(string $entity, string $aixada_id): ?int { return $this->map["{$entity}|{$aixada_id}"] ?? null; }
+            public function setMap(string $entity, string $aixada_id, int $dolibarr_id): void { $this->map["{$entity}|{$aixada_id}"] = $dolibarr_id; }
+            public function getAixadaId(string $entity, int $dolibarr_id): ?string
+            {
+                foreach ($this->map as $k => $v) {
+                    [$e, $a] = explode('|', $k, 2);
+                    if ($e === $entity && $v === $dolibarr_id) { return $a; }
+                }
+                return null;
+            }
+            public function getUf(int $id): ?array { return $this->ufs[$id] ?? null; }
+            public function getUfs(): array { return $this->ufs; }
+            public function startJob(int $job_id): void {}
+            public function finishJob(int $job_id, string $status, ?string $error = null): void { $this->jobs[$job_id] = array($status, $error); }
+            public function lock(string $name): bool { return true; }
+            public function unlock(string $name): void {}
+        };
+        $sync = new \Aixada\Bridge\Dolibarr\MembersSync($client, $store, array('type' => 2));
+        return array($sync, $store, $client);
+    }
+
     private function dolibarr_providers(): array
     {
         $p = fn($id, $name, $nif) => array('id' => (string) $id, 'name' => $name, 'nif' => $nif,
@@ -673,6 +861,7 @@ class PHPUnit_aixada_tests extends TestCase
         require_once __ROOT__ . 'php/bridges/dolibarr/Sync.php';
         require_once __ROOT__ . 'php/bridges/dolibarr/OrdersSync.php';
         require_once __ROOT__ . 'php/bridges/dolibarr/ThirdpartiesSync.php';
+        require_once __ROOT__ . 'php/bridges/dolibarr/MembersSync.php';
     }
 
     private function dolibarr_order(): array
@@ -736,8 +925,9 @@ class PHPUnit_aixada_tests extends TestCase
     private function dolibarr_fake_client()
     {
         return new class {
-            public array $docs = array('orders' => array(), 'supplierorders' => array(), 'thirdparties' => array());
-            public array $created = array('orders' => 0, 'supplierorders' => 0, 'thirdparties' => 0);
+            public array $docs = array('orders' => array(), 'supplierorders' => array(), 'thirdparties' => array(), 'members' => array());
+            public array $created = array('orders' => 0, 'supplierorders' => 0, 'thirdparties' => 0, 'members' => 0, 'bankaccounts' => 0);
+            public array $bankaccounts = array(); // socid => list of accounts
             public int $listCalls = 0;
             public bool $recargo = false;
             public array $updated = array();
@@ -761,7 +951,7 @@ class PHPUnit_aixada_tests extends TestCase
                 $all = array_values($this->docs['thirdparties']);
                 if (isset($q['sqlfilters'])) {
                     preg_match("/^\\(t\\.(\\w+):(=|like):'(.*)'\\)$/", $q['sqlfilters'], $m);
-                    $col = array('ref_ext' => 'ref_ext', 'siren' => 'idprof1', 'nom' => 'name')[$m[1]];
+                    $col = array('ref_ext' => 'ref_ext', 'siren' => 'idprof1', 'nom' => 'name', 'name_alias' => 'name_alias')[$m[1]];
                     $re = '/^' . str_replace(array('%', '_'), array('.*', '.'), preg_quote($m[3], '/')) . '$/iu';
                     $all = array_values(array_filter($all, fn($t) => $m[2] === '='
                         ? (string) ($t[$col] ?? '') === $m[3]
@@ -772,6 +962,68 @@ class PHPUnit_aixada_tests extends TestCase
                 }
                 return $all;
             }
+            // Members, like Dolibarr 24: created as drafts (statut -1); PUT
+            // copies address, zip, town, email, phone and country to the linked
+            // third party; statut goes through validate()/resiliate().
+            public function addMember(array $d)
+            {
+                $id = $this->next++;
+                $this->docs['members'][$id] = array_merge(array('id' => $id, 'ref_ext' => null, 'socid' => null,
+                    'user_id' => null, 'firstname' => '', 'lastname' => '', 'phone' => ''), $d, array('statut' => -1));
+                $this->created['members']++;
+                return $id;
+            }
+            public function getMember(int $id) { return $this->get('members', $id); }
+            public function updateMember(int $id, array $d)
+            {
+                $m = $this->update('members', $id, $d);
+                if (!empty($m['socid']) && isset($this->docs['thirdparties'][$m['socid']])) {
+                    foreach (array('address' => 'address', 'zip' => 'zip', 'town' => 'town', 'email' => 'email',
+                        'phone' => 'phone', 'country_id' => 'country_id') as $from => $to) {
+                        $this->docs['thirdparties'][$m['socid']][$to] = $m[$from] ?? null;
+                    }
+                }
+                return $m;
+            }
+            public function getMembers(array $q = array())
+            {
+                $this->listCalls++;
+                $all = array_values($this->docs['members']);
+                if (isset($q['sqlfilters'])) {
+                    preg_match("/^\\(t\\.(\\w+):=:'?([^')]*)'?\\)$/", $q['sqlfilters'], $m);
+                    $col = array('ref_ext' => 'ref_ext', 'fk_soc' => 'socid')[$m[1]];
+                    $all = array_values(array_filter($all, fn($x) => (string) ($x[$col] ?? '') === $m[2]));
+                }
+                if (!$all) {
+                    throw new \Exception('{"error":{"code":404,"message":"No member found"}}', 404);
+                }
+                return array_map(fn($x) => array_diff_key($x, array('user_id' => 1)), $all); // the list lacks user_id
+            }
+            public function getThirdpartyBankAccounts(array $q)
+            {
+                if (empty($this->bankaccounts[$q['id']])) {
+                    throw new \Exception('{"error":{"code":404,"message":"Account not found"}}', 404);
+                }
+                return $this->bankaccounts[$q['id']];
+            }
+            public function addThirdpartyBankAccount(int $socid, array $d)
+            {
+                $this->bankaccounts[$socid][] = array_merge(array('id' => $this->next++, 'socid' => $socid), $d);
+                $this->created['bankaccounts']++;
+                return end($this->bankaccounts[$socid]);
+            }
+            public function updateThirdpartyBankAccount(int $socid, int $id, array $d)
+            {
+                foreach ($this->bankaccounts[$socid] as $i => $a) {
+                    if ($a['id'] === $id) {
+                        $this->bankaccounts[$socid][$i] = array_merge($a, $d);
+                        $this->updated[] = array('bankaccounts', $id, $d);
+                        return $this->bankaccounts[$socid][$i];
+                    }
+                }
+                throw new \Exception('{"error":{"code":404,"message":"Not found"}}', 404);
+            }
+
             public function addSupplierOrder(array $d) { return $this->add('supplierorders', $d); }
             public function getOrder(int $id) { return $this->get('orders', $id); }
             public function getSupplierOrder(int $id) { return $this->get('supplierorders', $id); }

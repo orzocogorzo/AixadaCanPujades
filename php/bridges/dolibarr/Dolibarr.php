@@ -11,6 +11,7 @@ require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'St
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'Sync.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'OrdersSync.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'ThirdpartiesSync.php');
+require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'MembersSync.php');
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'AfterResponse.php');
 
 require_once(__ROOT__ . DS . 'php' . DS . 'bridges' . DS . 'dolibarr' . DS . 'hooks' . DS . 'members.php');
@@ -118,6 +119,11 @@ final class Dolibarr
     final public static function getMembers(array $query = array('limit' => -1))
     {
         return self::request('GET', 'members', query: $query)->json();
+    }
+
+    final public static function getMember(int $member_id, array $query = array())
+    {
+        return self::request('GET', "members/{$member_id}", query: $query)->json();
     }
 
     final public static function addMember(array $data)
@@ -235,6 +241,26 @@ final class Dolibarr
     final public static function updateThirdparty(int $thirdparty_id, array $data)
     {
         return self::request('PUT', "thirdparties/{$thirdparty_id}", body: $data, json: true)->json();
+    }
+
+    /**
+     * Bank accounts of a third party. $query['id'] is the third party id (list
+     * style, so callers can treat the 404 Dolibarr answers when there is none
+     * like any empty list).
+     */
+    final public static function getThirdpartyBankAccounts(array $query)
+    {
+        return self::request('GET', 'thirdparties/' . (int) $query['id'] . '/bankaccounts')->json();
+    }
+
+    final public static function addThirdpartyBankAccount(int $thirdparty_id, array $data)
+    {
+        return self::request('POST', "thirdparties/{$thirdparty_id}/bankaccounts", body: $data, json: true)->json();
+    }
+
+    final public static function updateThirdpartyBankAccount(int $thirdparty_id, int $account_id, array $data)
+    {
+        return self::request('PUT', "thirdparties/{$thirdparty_id}/bankaccounts/{$account_id}", body: $data, json: true)->json();
     }
 
     final public static function deleteThirdparty(int $thirdparty_id)

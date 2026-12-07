@@ -811,12 +811,16 @@ class configuration_vars {
    *             'thirdparties'.
    * Failed syncs are retried with: php php/bridges/dolibarr/retry.php
    * Existing providers are synced once with: php php/bridges/dolibarr/sync_providers.php
+   * Existing UFs are synced once with: php php/bridges/dolibarr/sync_ufs.php
    */
   public $dolibarr = array(
       'url' => '',
       'apikey' => '',
       'modules' => array(
-          // 'members' => array(),
+          // 'members' => array(       // UFs -> customer third parties + members
+          //     'type' => 2,            // Dolibarr member type (default 2)
+          //     'exclude_ufs' => array(1), // UF ids never synced (default: 1, Aixada's Admin UF)
+          // ),
           // 'orders' => array(     // Purchase order (provider) + sell orders (UFs)
           //     // Dolibarr service product for the rev tax lines of the UF orders,
           //     // so they post to their own income account. Empty: free-text lines.

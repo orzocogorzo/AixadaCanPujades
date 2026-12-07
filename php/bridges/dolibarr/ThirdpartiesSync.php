@@ -304,6 +304,46 @@ final class ThirdpartiesSync extends Sync
      * @param bool $create Also the fields only set on creation; on update,
      *                     empty values are left out.
      */
+    /**
+     * Fingerprint of the synced fields of each provider: id => hash.
+     *
+     * @param array<int, array<string, mixed>> $providers as Store::getProviders()
+     * @return array<int, string>
+     */
+    public static function snapshot(array $providers): array
+    {
+        $out = array();
+        foreach ($providers as $id => $p) {
+            $out[(int) $id] = md5(json_encode(array(
+                self::cleanText($p['name'] ?? null), self::cleanText($p['nif'] ?? null),
+                self::cleanText($p['address'] ?? null), self::cleanText($p['zip'] ?? null),
+                self::cleanText($p['city'] ?? null), self::cleanText($p['phone1'] ?? null),
+                self::cleanText($p['email'] ?? null), self::cleanText($p['web'] ?? null),
+                (int) ($p['active'] ?? 0),
+            )));
+        }
+        return $out;
+    }
+
+    /**
+     * Providers that are new or whose synced fields changed between two snapshots.
+     *
+     * @param array<int, string> $before
+     * @param array<int, string> $after
+     * @return list<int>
+     */
+    public static function changedProviders(array $before, array $after): array
+    {
+        $out = array();
+        foreach ($after as $id => $hash) {
+            if (!isset($before[$id]) || $before[$id] !== $hash) {
+                $out[] = (int) $id;
+            }
+        }
+        sort($out);
+        return $out;
+    }
+
     public static function fields(array $provider, bool $create): array
     {
         $provider_id = (int) $provider['id'];
