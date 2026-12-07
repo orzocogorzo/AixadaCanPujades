@@ -17,6 +17,8 @@ require_once(__ROOT__ . "php/lib/export_order.php");
 require_once(__ROOT__ . "php/lib/export_dates4products.php");
 require_once(__ROOT__ . "php/lib/export_members.php");
 require_once(__ROOT__ . "php/utilities/general.php");
+require_once(__ROOT__ . 'php' . DS . 'inc' . DS . 'Hooks.php');
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 ob_start(); // Probably only needed for FirePHP(no longer used)
 
@@ -129,7 +131,9 @@ try{
                                 break;
                         }
                     }
+                    Hooks::doAction('importexport:before', 'import', get_param('import2Table'));
                     echo $pi->import($append_new, $keep_match_field);
+                    Hooks::doAction('importexport:after', 'import', get_param('import2Table'));
                     exit;
                 }
             }
@@ -185,7 +189,9 @@ try{
  				case 'aixada_provider':
  					$dt = abstract_import_manager::parse_file($_SESSION['import_file'], 'aixada_provider');
  					$pi = new import_providers($dt, $map);
+ 					Hooks::doAction('importexport:before', 'import', get_param('import2Table'));
  					echo $pi->import($append_new, $keep_match_field, $reset);
+ 					Hooks::doAction('importexport:after', 'import', get_param('import2Table'));
  					exit; 
  				
  			}

@@ -7,6 +7,8 @@ define('__ROOT__', dirname(dirname(dirname(__FILE__))).DS);
 require_once(__ROOT__ . "local_config/config.php");
 require_once(__ROOT__ . "php/inc/database.php");
 require_once(__ROOT__ . "php/utilities/general.php");
+require_once(__ROOT__ . 'php' . DS . 'inc' . DS . 'Hooks.php');
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 try{
     validate_session(); // The user must be logged in.
@@ -20,10 +22,12 @@ try{
 
         case 'deactivateProvider':
             echo do_stored_query('change_active_status_provider', 0, get_param('provider_id'));
+            Hooks::doAction('providers:after', 'deactivateProvider', get_param_int('provider_id'));
             exit;
 
         case 'activateProvider':
             echo do_stored_query('change_active_status_provider', 1, get_param('provider_id'));
+            Hooks::doAction('providers:after', 'activateProvider', get_param_int('provider_id'));
             exit;
 			
 

@@ -1,15 +1,19 @@
-<?php 
+<?php
 if (!defined('__ROOT__')) {
     define('DS', DIRECTORY_SEPARATOR);
-    define('__ROOT__', dirname(dirname(dirname(__FILE__))).DS); 
+    define('__ROOT__', dirname(dirname(dirname(__FILE__))).DS);
 }
 
 require_once("header.inc.version.php"); // To obtain: $aixada_vesion_lastDate
+require_once('Hooks.php');
+
 require_once(__ROOT__ . 'local_config'.DS.'config.php');
 require_once(__ROOT__ . 'php'.DS.'utilities'.DS.'general.php');
 require_once(__ROOT__ . 'php'.DS.'utilities'.DS.'negative_balances.php');
 
-$language = get_session_language(); 
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
+
+$language = get_session_language();
 $default_theme = get_session_theme();
 
 require_once(__ROOT__ . 'local_config'.DS.'lang'.DS. get_session_language() . '.php');
@@ -30,7 +34,7 @@ function aixada_js_src($useMenus = true, $rootJs = '') {
     $src .= "
         <script src=\"{$rootJs}js/aixadautilities/jquery.aixadaXML2HTML.js?v={$aixada_vesion_lastDate}\"></script>
         <script src=\"{$rootJs}js/aixadautilities/jquery.aixadaUtilities.js?v={$aixada_vesion_lastDate}\"></script>
-        <script src=\"{$rootJs}js/aixadautilities/i18n/aixadaUtilities-" . get_session_language() . 
+        <script src=\"{$rootJs}js/aixadautilities/i18n/aixadaUtilities-" . get_session_language() .
             ".js?v={$aixada_vesion_lastDate}\"></script>";
     if (get_config('use_ajaxQueue')) {
         $src .= "

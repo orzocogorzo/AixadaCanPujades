@@ -7,6 +7,8 @@ require_once(__ROOT__ . "local_config/config.php");
 require_once(__ROOT__ . "php/inc/database.php");
 require_once(__ROOT__ . "php/utilities/general.php");
 require_once(__ROOT__ . "php/utilities/useruf.php");
+require_once(__ROOT__ . 'php' . DS . 'inc' . DS . 'Hooks.php');
+require_once(__ROOT__ . 'php' . DS . 'bridges' . DS . 'index.php');
 
 try{
   validate_session(); // The user must be logged in.
@@ -33,12 +35,14 @@ try{
             exit;
         	
         case 'createUF':
+		   	Hooks::doAction('members:before', $_REQUEST['oper']);
 		   	printXML(stored_query_XML_fields('create_uf', get_param('name'), get_param('mentor_uf',0), get_session_user_id() ));
-		   	exit;
+		   	break;
  		
 	   	case 'editUF':
+      		Hooks::doAction('members:before', $_REQUEST['oper']);
       		echo do_stored_query('update_uf', get_param('uf_id'), get_param('name'), get_param('is_active'), get_param('mentor_uf',0));
-      		exit;
+      		break;
 		   
         case 'getUsersWithoutUF':
         	printXML(stored_query_XML_fields('users_without_uf'));
@@ -59,22 +63,26 @@ try{
 	        exit;
 	        
 	    case 'updateMember':
+	    	Hooks::doAction('members:before', $_REQUEST['oper']);
 	    	echo update_member(get_param('member_id'));
-	    	exit;
+	    	break;
 	    
 	    //deletes member/user but only if no references exist. 
 	    case 'delMember':
+	    	Hooks::doAction('members:before', $_REQUEST['oper']);
 	    	echo do_stored_query('del_user_member', get_param('member_id'));
-	    	exit; 
+	    	break;
 	    	
 	    //creates a new user and member
 	    case 'createUserMember':
+	    	Hooks::doAction('members:before', $_REQUEST['oper']);
 	    	echo create_user_member(get_param('uf_id'));
-			exit;
+			break;
 			
 	    case 'removeMember':
+	    	Hooks::doAction('members:before', $_REQUEST['oper']);
 	    	echo do_stored_query('remove_member_from_uf', get_param('member_id'));
-       		exit;
+       		break;
 	    	
 	    case 'getMembersWithoutUF':
 	    	printXML(stored_query_XML_fields('get_unassigned_members'));
@@ -93,13 +101,18 @@ try{
 	    	exit; 
 	    		  
 		case 'assignUF':
+		    Hooks::doAction('members:before', $_REQUEST['oper']);
 		    echo do_stored_query('assign_member_to_uf', get_param('member_id'), get_param('uf_id'));
- 			exit;
+ 			break;
 
 
   default:
     throw new Exception("ctrlUserAndUf: oper=" . $_REQUEST['oper'] . " not valid in query");
   }
+
+  // Only the opers above that end with `break` get here (after their commit).
+  Hooks::doAction('members', $_REQUEST['oper']);
+  exit;
 } 
 
 catch(Exception $e) {
